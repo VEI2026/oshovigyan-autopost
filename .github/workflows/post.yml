@@ -2,9 +2,11 @@ name: Daily Instagram post
 
 on:
   schedule:
-    # 13:45 UTC = 7:15 PM IST. GitHub usually starts scheduled runs 5-20 min late,
-    # so posts land around 7:30 PM IST.
-    - cron: "45 13 * * *"
+    # GitHub often starts scheduled runs hours late, and sometimes drops them. So the job
+    # fires every 30 minutes, all day. post.py posts once per India day, at the first run
+    # from 7:00 PM IST; every other run exits in seconds. A late run still lands in the
+    # evening window, and a failed or dropped run is retried by the next one.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -27,6 +29,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main   # always the latest state, even if this run was queued behind another
+      - name: Note commit
+        run: echo "POST_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: Publish next carousel
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
@@ -40,13 +46,33 @@ jobs:
           git config user.name "oshovigyan-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A state/
-          git diff --cached --quiet || (git commit -m "Record post $(date -u +%F)" && git push)
+          git diff --cached --quiet && exit 0
+          git commit -m "Record post $(date -u +%F)"
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push && exit 0
+            sleep $((i * 10))
+          done
+          echo "::error::Could not save state/posted.json. Fix before the next run or a post may repeat."
+          exit 1
       - name: Warn when the queue runs low
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -f state/QUEUE_LOW ] || [ -f state/QUEUE_EMPTY ]; then
+          if [ -f QUEUE_LOW ] || [ -f QUEUE_EMPTY ]; then
+            open=$(gh issue list --state open --search "Instagram queue is running low in:title" --json number --jq length)
+            [ "$open" != "0" ] && exit 0
             gh issue create --title "Instagram queue is running low" \
-              --body "Only $(cat state/QUEUE_LOW 2>/dev/null || echo 0) posts are left in the queue. Ask Claude to build the next batch." || true
+              --body "Only $(cat QUEUE_LOW 2>/dev/null || echo 0) posts are left in the queue. Ask Claude to build the next batch." || true
           fi
+      - name: Warn about a missed day
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f MISSED_DAY ] || exit 0
+          d=$(cat MISSED_DAY)
+          open=$(gh issue list --state all --search "No Instagram post on $d in:title" --json number --jq length)
+          [ "$open" != "0" ] && exit 0
+          gh issue create --title "No Instagram post on $d" \
+            --body "The daily run did not post on $d (India time). Posting continues tonight in order. Check the Actions tab for the reason." || true

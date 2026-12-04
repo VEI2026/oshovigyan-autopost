@@ -132,21 +132,40 @@ def main():
         log("Autopost is paused (config.json enabled=false). Nothing to do.")
         return
     start = CFG.get("start_date")
-    if start and not FORCE and not DRY and dt.date.today().isoformat() < start:
+    if start and not FORCE and not DRY and dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).date().isoformat() < start:
         log(f"Daily posting starts on {start}. Nothing to do today.")
         return
     state = json.load(open(STATE))
+    # One post per day (India time), at the first run from POST_AFTER (default 19:00 IST).
+    # The workflow fires several times each evening, so a late or dropped GitHub run
+    # is covered by the next one, and this guard stops a second post the same day.
+    ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
+    now = dt.datetime.now(ist)
+    if not FORCE and not DRY:
+        posted_days = {dt.datetime.fromisoformat(p["posted_at"].rstrip("Z")).replace(tzinfo=dt.timezone.utc).astimezone(ist).date()
+                       for p in state["posted"] if p.get("posted_at")}
+        yday = now.date() - dt.timedelta(days=1)
+        if posted_days and yday not in posted_days and now.date() not in posted_days and max(posted_days) < yday \
+                and CFG.get("start_date", "") <= yday.isoformat():
+            open(os.path.join(ROOT, "MISSED_DAY"), "w").write(yday.isoformat())
+        if now.date() in posted_days:
+            log(f"Already posted today ({now.date()} IST). Nothing to do.")
+            return
+        after = CFG.get("post_after_ist", "19:00")
+        if now.strftime("%H:%M") < after:
+            log(f"It is {now:%H:%M} IST, posting starts at {after} IST. Nothing to do yet.")
+            return
     n, left = next_post(state)
     if n is None:
         log("Queue is empty. Nothing posted.")
-        open(os.path.join(ROOT, "state", "QUEUE_EMPTY"), "w").write("1")
+        open(os.path.join(ROOT, "QUEUE_EMPTY"), "w").write("1")
         return
     TOKEN, me = get_token()
     maybe_refresh(TOKEN)
     uid = me["user_id"]
     d = f"queue/{n:03d}"
     post = json.load(open(os.path.join(ROOT, d, "post.json")))
-    base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{os.environ.get('GITHUB_SHA','main')}/{d}"
+    base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{os.environ.get('POST_SHA') or os.environ.get('GITHUB_SHA','main')}/{d}"
     imgs = sorted(f for f in os.listdir(os.path.join(ROOT, d)) if f.endswith(".jpg"))
     assert 2 <= len(imgs) <= 10, f"carousel needs 2-10 images, found {len(imgs)}"
     log(f"Post {n:03d}: {post['title']} ({len(imgs)} slides), {left} left in queue")
@@ -187,8 +206,8 @@ def main():
                             "posted_at": dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"})
     json.dump(state, open(STATE, "w"), indent=1)
     log(f"PUBLISHED post {n:03d}: {link or mid}")
-    if left - 1 < 3:
-        open(os.path.join(ROOT, "state", "QUEUE_LOW"), "w").write(str(left - 1))
+    if left - 1 <= CFG.get("warn_when_left", 3):
+        open(os.path.join(ROOT, "QUEUE_LOW"), "w").write(str(left - 1))
 
 
 if __name__ == "__main__":
