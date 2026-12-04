@@ -1,3 +1,6 @@
 state/QUEUE_LOW
 state/QUEUE_EMPTY
 __pycache__/
+QUEUE_LOW
+QUEUE_EMPTY
+MISSED_DAY
