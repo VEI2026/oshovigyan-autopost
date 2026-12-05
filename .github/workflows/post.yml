@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "test = build everything but don't publish; publish = post the next one now"
+        description: "auto = post only if one is due (same rule as the schedule); test = build but don't publish; publish = post the next one now"
         type: choice
-        options: [test, publish]
-        default: test
+        options: [auto, test, publish]
+        default: auto
 
 permissions:
   contents: write
@@ -75,4 +75,4 @@ jobs:
           open=$(gh issue list --state all --search "No Instagram post on $d in:title" --json number --jq length)
           [ "$open" != "0" ] && exit 0
           gh issue create --title "No Instagram post on $d" \
-            --body "The daily run did not post on $d (India time). Posting continues tonight in order. Check the Actions tab for the reason." || true
+            --body "Nothing went out on the evening of $d (India time), because GitHub did not start the scheduled run in time. The next run posted it late as a catch-up, and the normal evening post continues." || true
