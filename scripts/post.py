@@ -136,25 +136,32 @@ def main():
         log(f"Daily posting starts on {start}. Nothing to do today.")
         return
     state = json.load(open(STATE))
-    # One post per day (India time), at the first run from POST_AFTER (default 19:00 IST).
-    # The workflow fires several times each evening, so a late or dropped GitHub run
-    # is covered by the next one, and this guard stops a second post the same day.
+    # One post per India day. Normal post: first run from post_after_ist (default 19:00 IST).
+    # Catch-up: if yesterday got no post (GitHub sometimes skips or delays runs by many
+    # hours), the next run at any hour posts it, recorded as yesterday's post, so tonight's
+    # post still goes out on time. A dispatch in "auto" mode follows the same rule.
     ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
     now = dt.datetime.now(ist)
-    if not FORCE and not DRY:
-        posted_days = {dt.datetime.fromisoformat(p["posted_at"].rstrip("Z")).replace(tzinfo=dt.timezone.utc).astimezone(ist).date()
-                       for p in state["posted"] if p.get("posted_at")}
-        yday = now.date() - dt.timedelta(days=1)
-        if posted_days and yday not in posted_days and now.date() not in posted_days and max(posted_days) < yday \
-                and CFG.get("start_date", "") <= yday.isoformat():
-            open(os.path.join(ROOT, "MISSED_DAY"), "w").write(yday.isoformat())
-        if now.date() in posted_days:
-            log(f"Already posted today ({now.date()} IST). Nothing to do.")
-            return
-        after = CFG.get("post_after_ist", "19:00")
-        if now.strftime("%H:%M") < after:
-            log(f"It is {now:%H:%M} IST, posting starts at {after} IST. Nothing to do yet.")
-            return
+    def day_of(p):
+        if p.get("for_date"):
+            return dt.date.fromisoformat(p["for_date"])
+        return dt.datetime.fromisoformat(p["posted_at"].rstrip("Z")).replace(tzinfo=dt.timezone.utc).astimezone(ist).date()
+    posted_days = {day_of(p) for p in state["posted"] if p.get("posted_at") or p.get("for_date")}
+    today, yday = now.date(), now.date() - dt.timedelta(days=1)
+    yday_due = CFG.get("start_date", "") <= yday.isoformat() and yday not in posted_days
+    after = CFG.get("post_after_ist", "19:00")
+    if yday_due:
+        for_date = yday
+        open(os.path.join(ROOT, "MISSED_DAY"), "w").write(yday.isoformat())
+        log(f"No post yet for {yday} IST, posting it now as a catch-up.")
+    elif today not in posted_days and now.strftime("%H:%M") >= after:
+        for_date = today
+    elif FORCE or DRY:
+        for_date = today
+    else:
+        log(f"It is {now:%H:%M} IST on {today}. " + ("Already posted today." if today in posted_days
+            else f"Posting starts at {after} IST.") + " Nothing to do.")
+        return
     n, left = next_post(state)
     if n is None:
         log("Queue is empty. Nothing posted.")
@@ -203,7 +210,8 @@ def main():
     except Exception:
         pass
     state["posted"].append({"no": n, "media_id": mid, "permalink": link,
-                            "posted_at": dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"})
+                            "posted_at": dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds") + "Z",
+                            "for_date": for_date.isoformat()})
     json.dump(state, open(STATE, "w"), indent=1)
     log(f"PUBLISHED post {n:03d}: {link or mid}")
     if left - 1 <= CFG.get("warn_when_left", 3):
