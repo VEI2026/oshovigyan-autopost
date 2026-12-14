@@ -18,6 +18,7 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: write   # lets a waiting run hand over to a fresh run (see "Stay for the evening post")
 
 concurrency:
   group: instagram-post
@@ -26,7 +27,7 @@ concurrency:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 355   # a run may wait up to 5.5 hours for the evening post
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,18 +43,33 @@ jobs:
         run: python3 scripts/post.py
       - name: Save state
         if: always()
+        run: scripts/save_state.sh
+      - name: Stay for the evening post
+        # GitHub's schedule only fires 2 or 3 times a day, at random hours. If a run lands
+        # before 7 PM IST and today's post is still due, it stays alive and posts at 7 PM
+        # itself. If 7 PM is more than 5.5 hours away (jobs are capped at 6 hours), it waits
+        # 5.5 hours and starts a fresh run that carries on waiting. Ends once today is posted.
+        if: success() && hashFiles('WAIT_SECONDS') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          TOKEN_KEY: ${{ secrets.TOKEN_KEY }}
         run: |
-          git config user.name "oshovigyan-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A state/
-          git diff --cached --quiet && exit 0
-          git commit -m "Record post $(date -u +%F)"
-          for i in 1 2 3 4 5; do
-            git pull --rebase origin main && git push && exit 0
-            sleep $((i * 10))
-          done
-          echo "::error::Could not save state/posted.json. Fix before the next run or a post may repeat."
-          exit 1
+          w=$(cat WAIT_SECONDS); rm -f WAIT_SECONDS
+          max=19800
+          if [ "$w" -gt "$max" ]; then
+            echo "7 PM IST is $((w / 60)) min away. Waiting $((max / 60)) min, then handing over to a fresh run."
+            sleep "$max"
+            gh workflow run post.yml --ref main -f mode=auto
+            exit 0
+          fi
+          echo "Waiting $((w / 60)) min for 7 PM IST."
+          sleep "$w"
+          git pull --rebase origin main
+          export POST_SHA=$(git rev-parse HEAD)
+          python3 scripts/post.py
+          rm -f WAIT_SECONDS
+          scripts/save_state.sh
       - name: Warn when the queue runs low
         if: always()
         env:
