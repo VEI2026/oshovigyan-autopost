@@ -127,6 +127,40 @@ def wait_ready(cid, what):
 
 
 def main():
+    run()
+    write_wait()
+
+
+def write_wait():
+    """If today's post is still due later this evening, tell the workflow how long to wait.
+
+    GitHub starts scheduled runs at random, often only 2 or 3 times a day, and rarely right
+    after 7 PM IST. So a run that lands earlier in the day stays alive and posts at 7 PM itself
+    (see the "Stay for the evening post" step in post.yml)."""
+    if DRY or FORCE or not CFG.get("enabled"):
+        return
+    ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
+    now = dt.datetime.now(ist)
+    state = json.load(open(STATE))
+    if next_post(state)[0] is None:
+        return
+    if now.date() in posted_days(state, ist):
+        return
+    hh, mm = map(int, CFG.get("post_after_ist", "19:00").split(":"))
+    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if now < target:
+        open(os.path.join(ROOT, "WAIT_SECONDS"), "w").write(str(int((target - now).total_seconds()) + 20))
+
+
+def posted_days(state, ist):
+    def day_of(p):
+        if p.get("for_date"):
+            return dt.date.fromisoformat(p["for_date"])
+        return dt.datetime.fromisoformat(p["posted_at"].rstrip("Z")).replace(tzinfo=dt.timezone.utc).astimezone(ist).date()
+    return {day_of(p) for p in state["posted"] if p.get("posted_at") or p.get("for_date")}
+
+
+def run():
     global TOKEN
     if not CFG.get("enabled") and not FORCE and not DRY:
         log("Autopost is paused (config.json enabled=false). Nothing to do.")
@@ -142,24 +176,22 @@ def main():
     # post still goes out on time. A dispatch in "auto" mode follows the same rule.
     ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
     now = dt.datetime.now(ist)
-    def day_of(p):
-        if p.get("for_date"):
-            return dt.date.fromisoformat(p["for_date"])
-        return dt.datetime.fromisoformat(p["posted_at"].rstrip("Z")).replace(tzinfo=dt.timezone.utc).astimezone(ist).date()
-    posted_days = {day_of(p) for p in state["posted"] if p.get("posted_at") or p.get("for_date")}
+    posted = posted_days(state, ist)
     today, yday = now.date(), now.date() - dt.timedelta(days=1)
-    yday_due = CFG.get("start_date", "") <= yday.isoformat() and yday not in posted_days
+    # catchup_from: days before this date are never caught up (e.g. days the queue was empty).
+    first = max(CFG.get("start_date", ""), CFG.get("catchup_from", ""))
+    yday_due = first <= yday.isoformat() and yday not in posted
     after = CFG.get("post_after_ist", "19:00")
     if yday_due:
         for_date = yday
         open(os.path.join(ROOT, "MISSED_DAY"), "w").write(yday.isoformat())
         log(f"No post yet for {yday} IST, posting it now as a catch-up.")
-    elif today not in posted_days and now.strftime("%H:%M") >= after:
+    elif today not in posted and now.strftime("%H:%M") >= after:
         for_date = today
     elif FORCE or DRY:
         for_date = today
     else:
-        log(f"It is {now:%H:%M} IST on {today}. " + ("Already posted today." if today in posted_days
+        log(f"It is {now:%H:%M} IST on {today}. " + ("Already posted today." if today in posted
             else f"Posting starts at {after} IST.") + " Nothing to do.")
         return
     n, left = next_post(state)
